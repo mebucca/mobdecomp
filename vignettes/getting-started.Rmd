@@ -1,0 +1,287 @@
+---
+title: "Getting started with mobdecomp"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Getting started with mobdecomp}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE, comment = "#>",
+  fig.width = 8, fig.height = 4.5,
+  message = FALSE, warning = FALSE
+)
+library(mobdecomp)
+```
+
+## Overview
+
+`mobdecomp` implements the unified framework for intergenerational income
+mobility developed in Bucca (2026).  The framework embeds **absolute** and
+**relative** mobility within a single, explicitly specified income-generating
+process and provides tools to:
+
+1. Compute closed-form probabilities of upward, downward, and immobile mobility.
+2. Derive analytical partial derivatives of those probabilities.
+3. Simulate intergenerational income data under known parameters.
+4. Estimate the heteroskedastic IGE model by MLE (or Bayesian MCMC via Stan).
+5. Decompose group differences through counterfactual parameter swaps.
+6. Visualise results with a set of `ggplot2`-based plot functions.
+
+---
+
+## 1  Structural parameters
+
+The core model is
+
+$$
+y \mid x,\, g \;\sim\; \mathcal{N}\!\left(\alpha_g + \beta_g\, x,\;
+  e^{\gamma_g + \lambda_g\, x}\right),
+$$
+
+where $y$ and $x$ are child and parental **log-income**, and $g$ indexes a
+group.  The four structural parameters have clear interpretations:
+
+| Parameter | Interpretation |
+|-----------|----------------|
+| $\alpha$  | Income floor — expected child log-income at the parental income floor |
+| $\beta$   | Intergenerational elasticity (IGE) — relative immobility / persistence |
+| $\gamma$  | Log-dispersion intercept — baseline transmission uncertainty |
+| $\lambda$ | Log-dispersion slope — how uncertainty varies with parental income |
+
+Throughout the vignette we use the Monte Carlo parameters from Section 7 of
+the paper:
+
+```{r params}
+params_A <- list(alpha = 1.5, beta = 0.70, gamma =  0.7, lambda = -0.10)
+params_B <- list(alpha = 2.5, beta = 0.35, gamma = -0.5, lambda =  0.10)
+```
+
+Group A has a **lower income floor** and **stronger persistence**, with
+transmission uncertainty that *decreases* with parental income.  Group B has a
+**higher floor** and **weaker persistence**, with uncertainty that *increases*
+with parental income.
+
+---
+
+## 2  Mobility probabilities
+
+`mobility_probs()` computes the three absolute-mobility probabilities at every
+value of $x$:
+
+$$
+P(M^\uparrow \mid x) = 1 - \Phi(z^\uparrow), \quad
+P(M^\downarrow \mid x) = \Phi(z^\downarrow), \quad
+P(M^0 \mid x) = \Phi(z^\uparrow) - \Phi(z^\downarrow),
+$$
+
+where $z^\uparrow = (x + \delta - \mu) / \sigma$ and
+$z^\downarrow = (x - \delta - \mu) / \sigma$.  The default threshold
+$\delta = \log(1.15)$ corresponds to a ±15 % band around parental income in
+levels.
+
+```{r mob_probs}
+x_grid <- seq(0, 5, length.out = 200)
+
+probs_A <- mobility_probs(params_A$alpha, params_A$beta,
+                           params_A$gamma, params_A$lambda, x_grid)
+head(probs_A)
+
+# Sanity: probabilities sum to 1
+stopifnot(all.equal(probs_A$p_up + probs_A$p_down + probs_A$p_imm,
+                    rep(1, nrow(probs_A))))
+```
+
+### 2.1  Theory figure
+
+`plot_mobility_theory()` reproduces the paper's Figure 1: conditional mean
+lines, the immobility band, and sideways normal densities coloured by mobility
+type.
+
+```{r theory_plot, fig.height = 5}
+plot_mobility_theory(
+  list("Group A" = params_A, "Group B" = params_B),
+  x_range = c(0, 5), selected_x = c(1, 2.5, 4)
+)
+```
+
+### 2.2  Probability curves
+
+`plot_mobility_probs()` shows how each probability evolves across $x$:
+
+```{r probs_plot}
+plot_mobility_probs(list("Group A" = params_A, "Group B" = params_B))
+```
+
+---
+
+## 3  Analytical derivatives
+
+`mobility_derivatives()` returns all 12 partial derivatives at once.
+The derivatives clarify *local* sensitivity: how a marginal shift in one
+parameter alters mobility at a given parental income level.
+
+```{r derivs}
+d <- mobility_derivatives(params_A$alpha, params_A$beta,
+                           params_A$gamma, params_A$lambda,
+                           x = c(1, 2.5, 4))
+print(d[, c("x", "d_up_alpha", "d_up_beta", "d_up_sigma", "d_up_x")])
+```
+
+Key patterns visible here:
+
+* `d_up_alpha > 0` everywhere — a higher income floor always raises upward
+  mobility.
+* `d_up_beta` scales with $x$ — persistence matters more for children from
+  higher-income origins.
+* `d_up_sigma` changes sign depending on where the conditional mean sits
+  relative to the threshold (lottery-ticket effect at low $x$; downside-risk
+  effect at high $x$).
+* `d_up_x < 0` — surpassing higher-earning parents is mechanically harder.
+
+---
+
+## 4  Simulate data
+
+`simulate_ige_data()` draws synthetic datasets from the model:
+
+```{r simulate}
+dat <- simulate_ige_data(
+  n        = 1000,
+  params_A = params_A,
+  params_B = params_B,
+  seed     = 42
+)
+head(dat)
+table(dat$group)
+```
+
+Assign observed mobility types with `classify_mobility()`:
+
+```{r classify}
+dat$mobility <- classify_mobility(dat$x, dat$y)
+table(dat$group, dat$mobility)
+```
+
+---
+
+## 5  Estimate parameters (MLE)
+
+`estimate_ige_mle()` fits the heteroskedastic IGE model by maximum likelihood.
+With `group_var` it estimates each group separately:
+
+```{r mle, results = "hold"}
+fits <- estimate_ige_mle(dat, group_var = "group")
+
+cat("--- Group A ---\n")
+print(unlist(fits$A$params))
+cat("True values: alpha=1.5  beta=0.70  gamma=0.70  lambda=-0.10\n\n")
+
+cat("--- Group B ---\n")
+print(unlist(fits$B$params))
+cat("True values: alpha=2.5  beta=0.35  gamma=-0.50  lambda=0.10\n")
+```
+
+---
+
+## 6  Counterfactual decomposition
+
+### 6.1  Pointwise effects
+
+`pointwise_effects()` computes the *x*-specific change in mobility
+probabilities from replacing one parameter:
+
+```{r pointwise}
+eff_alpha <- pointwise_effects(params_A, params_B, x_grid, swap = "alpha")
+head(eff_alpha)
+```
+
+Build a combined data frame for all swaps and both groups:
+
+```{r all_effects}
+effs <- do.call(rbind, lapply(c("alpha", "beta", "sigma"), function(sw) {
+  rbind(
+    cbind(group = "A", pointwise_effects(params_A, params_B, x_grid, swap = sw)),
+    cbind(group = "B", pointwise_effects(params_B, params_A, x_grid, swap = sw))
+  )
+}))
+```
+
+```{r pw_plot}
+plot_pointwise_effects(effs)
+```
+
+### 6.2  Aggregate (population-level) effects
+
+`decompose_mobility()` wraps everything into a single summary:
+
+```{r decomp}
+set.seed(1)
+x_A <- dat$x[dat$group == "A"]
+x_B <- dat$x[dat$group == "B"]
+
+decomp <- decompose_mobility(params_A, params_B, x_A, x_B)
+print(decomp)
+```
+
+```{r agg_plot}
+plot_aggregated_effects(decomp)
+```
+
+### 6.3  Interpreting the results
+
+* **Alpha (floor)**: Group A's lower income floor suppresses its upward mobility
+  and depresses it relative to Group B.  Adopting B's floor would raise A's
+  upward probability substantially.
+* **Beta (persistence)**: Group A's stronger persistence concentrates advantage
+  at the top but also makes downward movement from affluent origins harder to
+  avoid (negative effect on upward mobility for children at the top who cannot
+  reproduce high parental income).
+* **Sigma (uncertainty)**: Group A's declining variance at the top of the
+  distribution creates near-deterministic downward trajectories for children of
+  high-income parents.
+* **Composition**: Because parental income distributions are identical by
+  construction in the simulation, composition effects are zero — as expected.
+
+---
+
+## 7  Bayesian estimation (optional)
+
+If **rstan** is installed, `fit_ige_stan()` runs the full hierarchical Bayesian
+model from Appendix B.  This is the recommended approach for empirical data:
+
+```{r stan_demo, eval = FALSE}
+# Prepare level-scale data (Stan model takes income in levels)
+dat_stan <- dat
+dat_stan$y_level <- exp(dat$y)
+dat_stan$x_level <- exp(dat$x)
+dat_stan$group   <- as.integer(dat$group == "B")   # 0 = A, 1 = B
+# Add measurement-error columns (set to zero / one if not relevant)
+dat_stan$logy_sd <- 0
+dat_stan$T_obs   <- 1
+
+fit_stan <- fit_ige_stan(
+  data      = dat_stan,
+  child_var = "y_level", parent_var = "x_level", group_var = "group",
+  chains    = 4, iter = 2000, warmup = 500
+)
+
+# Extract posterior summaries
+n_pred  <- 50
+x_grid_level <- exp(seq(0, 5, length.out = n_pred))
+x_new   <- c(x_grid_level, x_grid_level)
+g_new   <- c(rep(0L, n_pred), rep(1L, n_pred))
+
+post <- extract_posterior_mobility(fit_stan, x_new, g_new)
+head(post$observed)
+```
+
+---
+
+## Session info
+
+```{r session}
+sessionInfo()
+```

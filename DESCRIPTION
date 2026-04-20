@@ -1,0 +1,27 @@
+Package: mobdecomp
+Title: Intergenerational Mobility Decomposition Framework
+Version: 0.1.0
+Authors@R: person("Mauricio", "Bucca", email = "mebucca@uc.cl",
+    role = c("aut", "cre"))
+Description: Implements the unified framework for absolute and relative
+    intergenerational income mobility described in Bucca (2026). Core
+    functionality includes: closed-form mobility probabilities and their
+    analytical derivatives; counterfactual decomposition via parameter swaps
+    (income floor, persistence, transmission uncertainty, composition); maximum-
+    likelihood estimation of the heteroskedastic IGE model; optional Bayesian
+    estimation via Stan; and a full suite of ggplot2 visualizations reproducing
+    the paper's figures.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.1
+Imports:
+    ggplot2 (>= 3.4.0),
+    tidyr (>= 1.3.0)
+Suggests:
+    rstan (>= 2.21.0),
+    knitr,
+    rmarkdown,
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3
+VignetteBuilder: knitr
